@@ -27,7 +27,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `hev tunnel config is ipv4 only and omits secrets when using bridge`() {
+  fun `hev tunnel config uses mtu 1500 ipv6 capture valid mapdns and omits secrets`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val engine = HevTunnelEngine(context, LogRepositoryImpl())
     val profile = ProxyProfile(
@@ -40,13 +40,19 @@ class ExampleRobolectricTest {
       password = "SuperSecretPassword",
       dnsMode = DnsMode.PROXY
     )
-    val file = engine.writeConfig(profile, bridgePort = 12345, effectiveDnsIp = "198.18.0.2", allowUdp = false)
+    val file = engine.writeConfig(profile, bridgePort = 12345, effectiveDnsIp = HevTunnelEngine.MAPDNS_IPV4, allowUdp = false)
     val yaml = file.readText(Charsets.UTF_8)
+    assertTrue(yaml.contains("mtu: 1500"))
     assertTrue(yaml.contains("ipv4: 198.18.0.1"))
-    assertFalse("Should not declare ipv6 when TUN is IPv4-only", yaml.contains("ipv6:"))
+    assertTrue(yaml.contains("ipv6: 'fd00:198:18::1'"))
     assertTrue(yaml.contains("address: '127.0.0.1'"))
     assertTrue(yaml.contains("port: 12345"))
+    assertTrue(yaml.contains("udp: 'udp'"))
     assertTrue(yaml.contains("mapdns:"))
+    assertTrue(yaml.contains("network: 198.19.0.0"))
+    assertTrue(yaml.contains("netmask: 255.255.0.0"))
+    assertFalse("Must not use reserved 240.0.0.0/4 range", yaml.contains("240.0.0.0"))
+    assertTrue(yaml.contains("log-level: 'error'"))
     assertFalse("Must not leak upstream password into bridge YAML", yaml.contains("SuperSecretPassword"))
   }
 }

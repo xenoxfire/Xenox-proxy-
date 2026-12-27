@@ -145,7 +145,7 @@ class TestProxyConnectionUseCase @Inject constructor() {
         for ((probeHost, probePort, probePath) in HTTPS_PROBES) {
             val startNanos = System.nanoTime()
             try {
-                val (statusCode, statusLine) = sendHttpsProbeThroughProxy(
+                val probe = sendHttpsProbeThroughProxy(
                     profile = profile,
                     host = probeHost,
                     port = probePort,
@@ -155,7 +155,7 @@ class TestProxyConnectionUseCase @Inject constructor() {
                 )
                 val latencyMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
 
-                if (statusCode in listOf(200, 204)) {
+                if (probe.statusCode in listOf(200, 204)) {
                     var geo: GeoLookupResult? = null
                     if (fetchGeoInfo) {
                         geo = tryFetchGeoThroughProxy(profile, 6_000, protectSocket)
@@ -166,7 +166,9 @@ class TestProxyConnectionUseCase @Inject constructor() {
                         country = geo?.country.orEmpty(),
                         city = geo?.city.orEmpty(),
                         isp = geo?.isp.orEmpty(),
-                        probeUrl = "https://$probeHost$probePath"
+                        probeUrl = "https://$probeHost$probePath",
+                        connectMs = probe.connectMs,
+                        firstResponseMs = probe.firstResponseMs
                     )
                 }
 
@@ -174,7 +176,7 @@ class TestProxyConnectionUseCase @Inject constructor() {
                 lastFailure = ProxyTestResult.Failure(
                     reason = ProxyErrorKind.NOT_RESPONDING.label,
                     kind = ProxyErrorKind.NOT_RESPONDING,
-                    rawServerReply = "HTTPS $probeHost$probePath -> $statusLine"
+                    rawServerReply = "HTTPS $probeHost$probePath -> ${probe.statusLine}"
                 )
             } catch (e: AuthException) {
                 // Auth rejection is final — don't waste time retrying the fallback URL
@@ -292,6 +294,13 @@ class TestProxyConnectionUseCase @Inject constructor() {
         ) to quota
     }
 
+    private data class ProbeResult(
+        val statusCode: Int,
+        val statusLine: String,
+        val connectMs: Long,
+        val firstResponseMs: Long
+    )
+
     private fun sendHttpsProbeThroughProxy(
         profile: ProxyProfile,
         host: String,
@@ -299,10 +308,11 @@ class TestProxyConnectionUseCase @Inject constructor() {
         path: String,
         timeoutMs: Int,
         protectSocket: ((Socket) -> Boolean)?
-    ): Pair<Int, String> {
+    ): ProbeResult {
         var tunnel: Socket? = null
         var tlsSocket: SSLSocket? = null
         return try {
+            val connectStart = System.nanoTime()
             tunnel = openProxiedSocket(profile, host, port, timeoutMs, protectSocket)
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val ssl = factory.createSocket(tunnel, host, port, true) as SSLSocket
@@ -311,9 +321,11 @@ class TestProxyConnectionUseCase @Inject constructor() {
             }
             ssl.soTimeout = timeoutMs
             ssl.startHandshake()
+            val connectMs = ((System.nanoTime() - connectStart) / 1_000_000L).coerceAtLeast(1L)
             tlsSocket = ssl
 
-            val out = BufferedOutputStream(ssl.getOutputStream())
+            val reqStart = System.nanoTime()
+            val out = ssl.getOutputStream()
             val req = "GET $path HTTP/1.1\r\n" +
                 "Host: $host\r\n" +
                 "User-Agent: XenoxProxy/1.0\r\n" +
@@ -322,9 +334,10 @@ class TestProxyConnectionUseCase @Inject constructor() {
             out.flush()
 
             val headers = readHttpHeaders(BufferedInputStream(ssl.getInputStream()))
+            val firstResponseMs = ((System.nanoTime() - reqStart) / 1_000_000L).coerceAtLeast(1L)
             val statusLine = headers.lineSequence().firstOrNull().orEmpty().trim()
             val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
-            code to statusLine
+            ProbeResult(code, statusLine, connectMs, firstResponseMs)
         } finally {
             try {
                 tlsSocket?.close()
@@ -529,6 +542,11 @@ class TestProxyConnectionUseCase @Inject constructor() {
         val rawSocket = Socket()
         protectSocket?.invoke(rawSocket)
         rawSocket.tcpNoDelay = true
+        try {
+            rawSocket.receiveBufferSize = 64 * 1024
+            rawSocket.sendBufferSize = 64 * 1024
+        } catch (_: Exception) {
+        }
         rawSocket.connect(InetSocketAddress(host, profile.port), timeoutMs)
         rawSocket.soTimeout = timeoutMs
 

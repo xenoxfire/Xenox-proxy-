@@ -63,7 +63,9 @@ class XenoxVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var localBridge: LocalSocks5Bridge? = null
+    private var dnsResolver: ProxyDnsResolver? = null
     private var connectJob: Job? = null
+    private var backgroundInfoJob: Job? = null
     private var statsJob: Job? = null
     private var healthCheckJob: Job? = null
     private var reconnectJob: Job? = null
@@ -248,29 +250,41 @@ class XenoxVpnService : VpnService() {
         }
 
         try {
-            // 1. Start local SOCKS5 bridge
+            val connectStartNanos = System.nanoTime()
+
+            val effectiveDns = when (profile.dnsMode) {
+                DnsMode.PROXY -> HevTunnelEngine.MAPDNS_IPV4
+                DnsMode.CUSTOM -> profile.customDns.ifBlank { settings.globalCustomDns }.ifBlank { "1.1.1.1" }
+                DnsMode.SYSTEM -> settings.globalCustomDns.ifBlank { "1.1.1.1" }
+            }
+            val resolver = ProxyDnsResolver(
+                profile = profile,
+                dnsServerIp = if (profile.dnsMode == DnsMode.PROXY) "1.1.1.1" else effectiveDns,
+                dialer = dialer,
+                protectSocket = { socket -> this.protect(socket) }
+            )
+            dnsResolver = resolver
+
+            // 1. Start local SOCKS5 bridge (native mapdns handles DNS in PROXY mode;
+            // DNS-over-TCP relay handles DNS in CUSTOM/SYSTEM modes)
             val bridge = LocalSocks5Bridge(
                 profile = profile,
                 dialer = dialer,
                 logs = logRepository,
                 protectSocket = { socket -> this.protect(socket) },
-                failureThreshold = 3,
+                failureThreshold = 5,
                 onConsecutiveFailures = { count ->
                     logRepository.warn(TAG, "Detected $count consecutive proxy failures — running immediate health check.")
                     triggerImmediateHealthCheck()
-                }
+                },
+                dnsResolver = if (profile.dnsMode == DnsMode.PROXY) null else resolver
             )
-            // Start initially blocked until real connection test passes!
+            // Start initially blocked until real connection test passes
             bridge.setBlocked(true)
             val bridgePort = bridge.start()
             localBridge = bridge
 
             // 2. Establish Android VpnService TUN interface (shows system VPN key icon!)
-            val effectiveDns = when (profile.dnsMode) {
-                DnsMode.PROXY -> "198.18.0.2"
-                DnsMode.CUSTOM -> profile.customDns.ifBlank { settings.globalCustomDns }
-                DnsMode.SYSTEM -> ""
-            }
             val pfd = try {
                 establishTun(profile, settings, effectiveDns)
             } catch (e: SecurityException) {
@@ -289,7 +303,7 @@ class XenoxVpnService : VpnService() {
             val configFile = hevEngine.writeConfig(
                 profile = profile,
                 bridgePort = bridgePort,
-                effectiveDnsIp = effectiveDns.ifBlank { "system" },
+                effectiveDnsIp = effectiveDns,
                 allowUdp = profile.allowUdpRelay
             )
 
@@ -298,44 +312,53 @@ class XenoxVpnService : VpnService() {
                 throw IllegalStateException("hev-socks5-tunnel failed to start.")
             }
 
-            // 5. MANDATORY REAL CONNECTION TEST through the proxy before showing green ON!
+            // 5. Fast single-probe verification (5 s timeout) before showing green ON.
+            // Quota, geo/IP, and DNS resolution verification run immediately afterwards in background.
             val outcome = dialer.verifyProfile(
                 profile = profile,
                 hasInternet = hasInternetConnection(),
-                timeoutMs = 10_000,
+                timeoutMs = QUICK_CHECK_TIMEOUT_MS,
                 protectSocket = { socket -> this.protect(socket) },
-                fetchGeoInfo = true,
-                fetchQuotaUseCase = fetchQuotaUseCase,
+                fetchGeoInfo = false,
+                fetchQuotaUseCase = null,
                 alwaysFetchQuota = false
             )
             if (!coroutineContext.isActive || userRequestedStop.get()) {
                 stopTunnelInternal(error = null, kind = null)
                 return
             }
-            if (outcome.quota != null && outcome.quota.sourceIsApi) {
-                profileRepository.updateQuotaSnapshot(
-                    id = profile.id,
-                    totalBytes = outcome.quota.totalBytes,
-                    usedBytesApi = outcome.quota.usedBytes,
-                    remainingBytes = outcome.quota.remainingBytes,
-                    expiry = outcome.quota.expiry,
-                    checkedAt = System.currentTimeMillis()
-                )
-            }
 
             when (val testResult = outcome.result) {
                 is ProxyTestResult.Failure -> {
+                    val (resolvedFailure, quota) = if (
+                        testResult.kind == ProxyErrorKind.AUTH_OR_NO_DATA && profile.hasUsageApi
+                    ) {
+                        dialer.resolveFailureWithQuota(profile, testResult, fetchQuotaUseCase)
+                    } else {
+                        testResult to null
+                    }
+                    if (quota != null && quota.sourceIsApi) {
+                        profileRepository.updateQuotaSnapshot(
+                            id = profile.id,
+                            totalBytes = quota.totalBytes,
+                            usedBytesApi = quota.usedBytes,
+                            remainingBytes = quota.remainingBytes,
+                            expiry = quota.expiry,
+                            checkedAt = System.currentTimeMillis()
+                        )
+                    }
                     if (!coroutineContext.isActive || userRequestedStop.get()) return
                     // Enter ERROR kill-switch: keep TUN active & bridge blocked so selected apps NEVER leak real IP!
-                    enterErrorKillSwitch(testResult.kind, testResult.reason, testResult.rawServerReply)
+                    enterErrorKillSwitch(resolvedFailure.kind, resolvedFailure.reason, resolvedFailure.rawServerReply)
                     return
                 }
                 is ProxyTestResult.Success -> {
                     if (!coroutineContext.isActive || userRequestedStop.get()) return
-                    // Verification succeeded — lift block and turn GREEN ON!
+                    // Verification succeeded — lift block and turn GREEN ON immediately!
                     bridge.setBlocked(false)
                     isInKillSwitch.set(false)
                     isRunning.set(true)
+                    val totalConnectMs = ((System.nanoTime() - connectStartNanos) / 1_000_000L).coerceAtLeast(1L)
                     val now = System.currentTimeMillis()
                     tunnelStateHolder.update {
                         it.copy(
@@ -346,27 +369,26 @@ class XenoxVpnService : VpnService() {
                             errorKind = null,
                             errorMessage = null,
                             killSwitchActive = false,
-                            lastPublicIp = testResult.publicIp.ifBlank { null },
-                            lastCountry = testResult.country.ifBlank { null },
+                            lastPublicIp = null,
+                            lastCountry = null,
                             lastLatencyMs = testResult.latencyMs,
                             lastCheckAtMillis = now,
                             txBytes = 0L,
                             rxBytes = 0L
                         )
                     }
-                    val countryTag = if (testResult.country.isNotBlank()) " • ${testResult.country}" else ""
-                    val ipTag = if (testResult.publicIp.isNotBlank()) " • ${testResult.publicIp}" else ""
                     updateNotification(
                         TunnelStatus.CONNECTED,
-                        "${profile.name} • ${testResult.latencyMs} ms$ipTag$countryTag"
+                        "${profile.name} • ${testResult.latencyMs} ms"
                     )
                     logRepository.info(
                         TAG,
-                        "Xenox Proxy is ON — verified ${testResult.probeUrl}$ipTag$countryTag (${testResult.latencyMs} ms), mode=${settings.perAppMode.name}, DNS=${profile.dnsMode.name}."
+                        "Xenox Proxy is ON in ${totalConnectMs} ms (connect=${testResult.connectMs} ms, firstResponse=${testResult.firstResponseMs} ms, probe=${testResult.latencyMs} ms) — ${testResult.probeUrl}, MTU=${HevTunnelEngine.TUN_MTU}, DNS=${profile.dnsMode.name}."
                     )
                     registerNetworkCallback()
                     startStatsLoop(profile.id)
                     startPeriodicHealthCheck(profile)
+                    launchBackgroundInfoChecks(profile, resolver, effectiveDns)
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -421,6 +443,71 @@ class XenoxVpnService : VpnService() {
         }
     }
 
+    private fun launchBackgroundInfoChecks(
+        profile: ProxyProfile,
+        resolver: ProxyDnsResolver,
+        effectiveDns: String
+    ) {
+        backgroundInfoJob?.cancel()
+        backgroundInfoJob = serviceScope.launch {
+            if (!isActive || !isRunning.get() || userRequestedStop.get()) return@launch
+            // 1. Verify real DNS-over-TCP resolution through the proxy and log exact timing
+            val (dnsOk, dnsMs) = resolver.verifyDomainResolution("www.gstatic.com")
+            if (isActive && isRunning.get()) {
+                val modeLabel = if (profile.dnsMode == DnsMode.PROXY) {
+                    "mapdns + DNS-over-TCP"
+                } else {
+                    "DNS-over-TCP ($effectiveDns)"
+                }
+                if (dnsOk) {
+                    logRepository.info(TAG, "DNS check OK (${dnsMs} ms) via $modeLabel.")
+                } else {
+                    logRepository.warn(TAG, "DNS check failed (${dnsMs} ms) via $modeLabel.")
+                }
+            }
+            if (!isActive || !isRunning.get() || userRequestedStop.get()) return@launch
+
+            // 2. Fetch public IP, country, and provider quota in the background without interrupting the tunnel
+            val infoOutcome = dialer.verifyProfile(
+                profile = profile,
+                hasInternet = hasInternetConnection(),
+                timeoutMs = QUICK_CHECK_TIMEOUT_MS,
+                protectSocket = { socket -> this@XenoxVpnService.protect(socket) },
+                fetchGeoInfo = true,
+                fetchQuotaUseCase = fetchQuotaUseCase,
+                alwaysFetchQuota = profile.hasUsageApi
+            )
+            if (infoOutcome.quota != null && infoOutcome.quota.sourceIsApi) {
+                profileRepository.updateQuotaSnapshot(
+                    id = profile.id,
+                    totalBytes = infoOutcome.quota.totalBytes,
+                    usedBytesApi = infoOutcome.quota.usedBytes,
+                    remainingBytes = infoOutcome.quota.remainingBytes,
+                    expiry = infoOutcome.quota.expiry,
+                    checkedAt = System.currentTimeMillis()
+                )
+            }
+            if (!isActive || !isRunning.get() || userRequestedStop.get()) return@launch
+            val info = infoOutcome.result as? ProxyTestResult.Success ?: return@launch
+            tunnelStateHolder.update {
+                it.copy(
+                    lastPublicIp = info.publicIp.ifBlank { it.lastPublicIp },
+                    lastCountry = info.country.ifBlank { it.lastCountry },
+                    lastLatencyMs = info.latencyMs
+                )
+            }
+            val countryTag = if (info.country.isNotBlank()) " • ${info.country}" else ""
+            val ipTag = if (info.publicIp.isNotBlank()) " • ${info.publicIp}" else ""
+            if (ipTag.isNotEmpty() || countryTag.isNotEmpty()) {
+                updateNotification(
+                    TunnelStatus.CONNECTED,
+                    "${profile.name} • ${info.latencyMs} ms$ipTag$countryTag"
+                )
+                logRepository.info(TAG, "Exit info updated:$ipTag$countryTag (firstResponse=${info.firstResponseMs} ms).")
+            }
+        }
+    }
+
     private suspend fun runHealthCheckOnce(profile: ProxyProfile): Boolean {
         if (!isRunning.get() || userRequestedStop.get()) return false
         if (!hevEngine.isRunning()) {
@@ -432,25 +519,16 @@ class XenoxVpnService : VpnService() {
             return false
         }
 
+        // Fast non-interrupting probe on a separate protected socket (never restarts the tunnel)
         val outcome = dialer.verifyProfile(
             profile = profile,
             hasInternet = hasInternetConnection(),
-            timeoutMs = 10_000,
+            timeoutMs = QUICK_CHECK_TIMEOUT_MS,
             protectSocket = { socket -> this@XenoxVpnService.protect(socket) },
-            fetchGeoInfo = true,
-            fetchQuotaUseCase = fetchQuotaUseCase,
+            fetchGeoInfo = false,
+            fetchQuotaUseCase = null,
             alwaysFetchQuota = false
         )
-        if (outcome.quota != null && outcome.quota.sourceIsApi) {
-            profileRepository.updateQuotaSnapshot(
-                id = profile.id,
-                totalBytes = outcome.quota.totalBytes,
-                usedBytesApi = outcome.quota.usedBytes,
-                remainingBytes = outcome.quota.remainingBytes,
-                expiry = outcome.quota.expiry,
-                checkedAt = System.currentTimeMillis()
-            )
-        }
 
         val now = System.currentTimeMillis()
         return when (val result = outcome.result) {
@@ -458,22 +536,30 @@ class XenoxVpnService : VpnService() {
                 tunnelStateHolder.update {
                     it.copy(
                         lastLatencyMs = result.latencyMs,
-                        lastPublicIp = result.publicIp.ifBlank { it.lastPublicIp },
-                        lastCountry = result.country.ifBlank { it.lastCountry },
                         lastCheckAtMillis = now
                     )
                 }
-                val countryTag = if (result.country.isNotBlank()) " • ${result.country}" else ""
-                val ipTag = if (result.publicIp.isNotBlank()) " • ${result.publicIp}" else ""
-                updateNotification(
-                    TunnelStatus.CONNECTED,
-                    "${profile.name} • ${result.latencyMs} ms$ipTag$countryTag"
-                )
-                logRepository.debug(TAG, "Health check OK (${result.latencyMs} ms • ${result.probeUrl} • ${result.publicIp})")
                 true
             }
             is ProxyTestResult.Failure -> {
-                enterErrorKillSwitch(result.kind, result.reason, result.rawServerReply)
+                val (resolvedFailure, quota) = if (
+                    result.kind == ProxyErrorKind.AUTH_OR_NO_DATA && profile.hasUsageApi
+                ) {
+                    dialer.resolveFailureWithQuota(profile, result, fetchQuotaUseCase)
+                } else {
+                    result to null
+                }
+                if (quota != null && quota.sourceIsApi) {
+                    profileRepository.updateQuotaSnapshot(
+                        id = profile.id,
+                        totalBytes = quota.totalBytes,
+                        usedBytesApi = quota.usedBytes,
+                        remainingBytes = quota.remainingBytes,
+                        expiry = quota.expiry,
+                        checkedAt = System.currentTimeMillis()
+                    )
+                }
+                enterErrorKillSwitch(resolvedFailure.kind, resolvedFailure.reason, resolvedFailure.rawServerReply)
                 false
             }
         }
@@ -496,9 +582,11 @@ class XenoxVpnService : VpnService() {
     ): ParcelFileDescriptor? {
         val builder = Builder()
             .setSession("Xenox Proxy - ${profile.name}")
-            .setMtu(8500)
-            .addAddress("198.18.0.1", 30)
+            .setMtu(HevTunnelEngine.TUN_MTU)
+            .addAddress(HevTunnelEngine.TUN_IPV4, 30)
             .addRoute("0.0.0.0", 0)
+            .addAddress(HevTunnelEngine.TUN_IPV6, 126)
+            .addRoute("::", 0)
             .setBlocking(false)
 
         if (effectiveDns.isNotBlank()) {
@@ -643,6 +731,8 @@ class XenoxVpnService : VpnService() {
 
     private fun stopTunnelInternal(error: String?, kind: ProxyErrorKind?) {
         val wasActive = isRunning.getAndSet(false) || isInKillSwitch.getAndSet(false)
+        backgroundInfoJob?.cancel()
+        backgroundInfoJob = null
         statsJob?.cancel()
         statsJob = null
         healthCheckJob?.cancel()
@@ -659,6 +749,11 @@ class XenoxVpnService : VpnService() {
         } catch (_: Exception) {
         }
         localBridge = null
+        try {
+            dnsResolver?.close()
+        } catch (_: Exception) {
+        }
+        dnsResolver = null
 
         try {
             tunInterface?.close()
@@ -889,6 +984,7 @@ class XenoxVpnService : VpnService() {
         const val ACTION_RESTART = "com.example.action.RESTART_VPN"
         const val ACTION_TOGGLE = "com.example.action.TOGGLE_VPN"
         const val EXTRA_PROFILE_ID = "extra_profile_id"
+        private const val QUICK_CHECK_TIMEOUT_MS = 5_000
         private const val HEALTH_CHECK_INTERVAL_MS = 30_000L
         private const val TAG = "VpnService"
 

@@ -72,14 +72,18 @@ class HevTunnelEngine @Inject constructor(
         val useDirectSocks5 = profile.protocol == ProxyProtocol.SOCKS5 && bridgePort <= 0
         val socksAddr = if (useDirectSocks5) profile.host else "127.0.0.1"
         val socksPort = if (useDirectSocks5) profile.port else bridgePort
-        val udpMode = if (allowUdp && profile.protocol.supportsUdpNatively) "udp" else "tcp"
+        // Always use standard SOCKS5 'udp' (UDP ASSOCIATE) so LocalSocks5Bridge can
+        // handle DNS via DNS-over-TCP and immediately reject QUIC/UDP-443 (instead of
+        // hev-socks5-tunnel's non-standard 'udp-in-tcp' extension).
+        val udpMode = "udp"
 
         val yaml = buildString {
             appendLine("tunnel:")
             appendLine("  name: tun0")
-            appendLine("  mtu: 8500")
+            appendLine("  mtu: $TUN_MTU")
             appendLine("  multi-queue: false")
-            appendLine("  ipv4: 198.18.0.1")
+            appendLine("  ipv4: $TUN_IPV4")
+            appendLine("  ipv6: '$TUN_IPV6'")
             appendLine("  icmp: 'off'")
             appendLine()
             appendLine("socks5:")
@@ -92,23 +96,27 @@ class HevTunnelEngine @Inject constructor(
             appendLine("  udp: '$udpMode'")
             appendLine()
             if (profile.dnsMode == DnsMode.PROXY) {
-                // Mapped DNS forces domain resolution through the proxy tunnel — zero DNS leaks.
+                // Mapped DNS using RFC 2544 benchmark range (198.19.0.0/16) — valid unicast on
+                // Android (unlike reserved 240.0.0.0/4 which browsers stall/reject).
                 appendLine("mapdns:")
-                appendLine("  address: 198.18.0.2")
+                appendLine("  address: $MAPDNS_IPV4")
                 appendLine("  port: 53")
-                appendLine("  network: 240.0.0.0")
-                appendLine("  netmask: 240.0.0.0")
+                appendLine("  network: 198.19.0.0")
+                appendLine("  netmask: 255.255.0.0")
                 appendLine("  cache-size: 10000")
                 appendLine()
             } else {
-                appendLine("# DNS handled via $effectiveDnsIp (${profile.dnsMode.name})")
+                appendLine("# DNS handled via $effectiveDnsIp (${profile.dnsMode.name}) over TCP DNS bridge")
             }
             appendLine("misc:")
             appendLine("  task-stack-size: 81920")
-            appendLine("  connect-timeout: 15000")
-            appendLine("  read-write-timeout: 120000")
+            appendLine("  tcp-buffer-size: 65536")
+            appendLine("  udp-recv-buffer-size: 65536")
+            appendLine("  connect-timeout: 5000")
+            appendLine("  read-write-timeout: 60000")
+            appendLine("  udp-read-write-timeout: 5000")
             appendLine("  log-file: 'stderr'")
-            appendLine("  log-level: 'warn'")
+            appendLine("  log-level: 'error'")
         }
 
         val configDir = File(context.noBackupFilesDir, "tunnel").apply { mkdirs() }
@@ -174,7 +182,11 @@ class HevTunnelEngine @Inject constructor(
 
     private fun escapeYaml(value: String): String = value.replace("'", "''")
 
-    private companion object {
-        const val TAG = "HevEngine"
+    companion object {
+        private const val TAG = "HevEngine"
+        const val TUN_MTU = 1500
+        const val TUN_IPV4 = "198.18.0.1"
+        const val TUN_IPV6 = "fd00:198:18::1"
+        const val MAPDNS_IPV4 = "198.18.0.2"
     }
 }

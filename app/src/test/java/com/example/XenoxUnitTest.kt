@@ -316,8 +316,44 @@ class XenoxUnitTest {
                 assertEquals(0x07, ins.read())
             }
 
-            // 3. Unblocked CONNECT to unreachable upstream triggers consecutive failure callback & REP=0x05
+            // 3. IPv6 literal (ATYP=0x04) fails fast with REP=0x05 without triggering upstream failure callbacks
             bridge.setBlocked(false)
+            java.net.Socket("127.0.0.1", bridgePort).use { s ->
+                s.soTimeout = 2000
+                val out = s.getOutputStream()
+                val ins = s.getInputStream()
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                ins.readNBytes(2)
+                val ipv6Req = byteArrayOf(
+                    0x05, 0x01, 0x00, 0x04,
+                    0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x11,
+                    0x01, 0xBB.toByte()
+                )
+                out.write(ipv6Req)
+                out.flush()
+                assertEquals(0x05, ins.read())
+                assertEquals(0x05, ins.read())
+            }
+            assertEquals(0, failureCallbacks)
+
+            // 4. UDP/QUIC port 443 returns REP=0x07 immediately
+            java.net.Socket("127.0.0.1", bridgePort).use { s ->
+                s.soTimeout = 2000
+                val out = s.getOutputStream()
+                val ins = s.getInputStream()
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                ins.readNBytes(2)
+                out.write(byteArrayOf(0x05, 0x03, 0x00, 0x01, 1, 1, 1, 1, 0x01, 0xBB.toByte()))
+                out.flush()
+                assertEquals(0x05, ins.read())
+                assertEquals(0x07, ins.read())
+            }
+            assertEquals(0, failureCallbacks)
+
+            // 5. Unblocked IPv4 CONNECT to unreachable upstream triggers consecutive failure callback & REP=0x05
             java.net.Socket("127.0.0.1", bridgePort).use { s ->
                 s.soTimeout = 3000
                 val out = s.getOutputStream()
@@ -333,6 +369,126 @@ class XenoxUnitTest {
             assertTrue(failureCallbacks >= 1)
         } finally {
             bridge.stop()
+        }
+    }
+
+    @Test
+    fun proxyDnsResolverHelpersAndCacheReuseOverTcp() {
+        val query = com.example.data.vpn.ProxyDnsResolver.buildAQueryPacket("www.example.com", 0x1234)
+        assertEquals("www.example.com|1|1", com.example.data.vpn.ProxyDnsResolver.extractQuestionKey(query))
+
+        val synth = com.example.data.vpn.ProxyDnsResolver.buildSynthesizedEmptyResponse(query)
+        assertTrue(synth != null && synth.size == query.size)
+        assertEquals(0x80, synth!![2].toInt() and 0x80) // QR=1
+        assertEquals(0, synth[3].toInt() and 0x0F) // NOERROR
+        assertEquals(0, ((synth[6].toInt() and 0xFF) shl 8) or (synth[7].toInt() and 0xFF)) // ANCOUNT=0
+
+        // Minimal loopback DNS-over-TCP server + minimal loopback SOCKS5 server
+        val dnsHits = java.util.concurrent.atomic.AtomicInteger(0)
+        java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")).use { dnsServer ->
+            java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")).use { socksServer ->
+                val dnsPort = dnsServer.localPort
+                val socksPort = socksServer.localPort
+
+                val dnsThread = Thread {
+                    try {
+                        dnsServer.accept().use { s ->
+                            val dis = java.io.DataInputStream(s.getInputStream())
+                            val dos = java.io.DataOutputStream(s.getOutputStream())
+                            while (true) {
+                                val len = try { dis.readUnsignedShort() } catch (_: Exception) { break }
+                                val req = ByteArray(len)
+                                dis.readFully(req)
+                                dnsHits.incrementAndGet()
+                                // Build minimal valid A response with TTL=120s pointing to 93.184.216.34
+                                val respOut = java.io.ByteArrayOutputStream()
+                                respOut.write(req[0].toInt()); respOut.write(req[1].toInt())
+                                respOut.write(0x81); respOut.write(0x80) // QR=1, RD=1, RA=1, NOERROR
+                                respOut.write(0x00); respOut.write(0x01) // QDCOUNT=1
+                                respOut.write(0x00); respOut.write(0x01) // ANCOUNT=1
+                                respOut.write(0x00); respOut.write(0x00)
+                                respOut.write(0x00); respOut.write(0x00)
+                                // Copy question section
+                                respOut.write(req, 12, req.size - 12)
+                                // Answer: name pointer 0xC00C, type A, class IN, TTL=120, RDLEN=4, IP
+                                respOut.write(byteArrayOf(
+                                    0xC0.toByte(), 0x0C,
+                                    0x00, 0x01, 0x00, 0x01,
+                                    0x00, 0x00, 0x00, 0x78,
+                                    0x00, 0x04,
+                                    93, 184.toByte(), 216.toByte(), 34
+                                ))
+                                val resp = respOut.toByteArray()
+                                dos.writeShort(resp.size)
+                                dos.write(resp)
+                                dos.flush()
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                val socksThread = Thread {
+                    try {
+                        socksServer.accept().use { c ->
+                            val ci = c.getInputStream()
+                            val co = c.getOutputStream()
+                            val ver = ci.read(); val nm = ci.read()
+                            if (ver == 5 && nm > 0) ci.readNBytes(nm)
+                            co.write(byteArrayOf(0x05, 0x00)); co.flush()
+                            // Read CONNECT request (4 + 4 + 2 bytes for IPv4)
+                            val hdr = ci.readNBytes(4)
+                            if (hdr.size == 4 && hdr[3].toInt() == 1) {
+                                ci.readNBytes(6)
+                            }
+                            java.net.Socket("127.0.0.1", dnsPort).use { up ->
+                                co.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0)); co.flush()
+                                val t1 = Thread {
+                                    try { ci.transferTo(up.getOutputStream()) } catch (_: Exception) {}
+                                }
+                                t1.start()
+                                try { up.getInputStream().transferTo(co) } catch (_: Exception) {}
+                                t1.join(1000)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                dnsThread.start()
+                socksThread.start()
+
+                val profile = com.example.domain.model.ProxyProfile(
+                    name = "DnsTest",
+                    protocol = ProxyProtocol.SOCKS5,
+                    host = "127.0.0.1",
+                    port = socksPort
+                )
+                val resolver = com.example.data.vpn.ProxyDnsResolver(
+                    profile = profile,
+                    dnsServerIp = "127.0.0.1",
+                    dnsPort = dnsPort,
+                    dialer = com.example.domain.usecase.TestProxyConnectionUseCase(),
+                    protectSocket = { true }
+                )
+                try {
+                    val (ok, elapsedMs) = resolver.verifyDomainResolution("www.example.com")
+                    assertTrue("Expected DNS resolution to succeed", ok)
+                    assertTrue("Expected positive elapsed ms", elapsedMs >= 1L)
+                    assertEquals(1, dnsHits.get())
+
+                    // Second lookup with a different transaction ID must hit cache (0 extra TCP calls!)
+                    val q2 = com.example.data.vpn.ProxyDnsResolver.buildAQueryPacket("www.example.com", 0x5678)
+                    val r2 = resolver.resolveRawQuery(q2)
+                    assertTrue(r2 != null)
+                    assertEquals(0x56, r2!![0].toInt() and 0xFF)
+                    assertEquals(0x78, r2[1].toInt() and 0xFF)
+                    assertEquals(1, dnsHits.get())
+                    assertEquals(120L, com.example.data.vpn.ProxyDnsResolver.extractMinTtlSeconds(r2))
+                } finally {
+                    resolver.close()
+                }
+                socksThread.join(1000)
+                dnsThread.join(1000)
+            }
         }
     }
 }

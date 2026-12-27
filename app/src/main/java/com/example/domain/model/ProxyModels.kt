@@ -202,7 +202,9 @@ sealed interface ProxyTestResult {
         val isp: String = "",
         val probeUrl: String = "",
         val remainingBytes: Long? = null,
-        val quotaSourceIsApi: Boolean = false
+        val quotaSourceIsApi: Boolean = false,
+        val connectMs: Long = 0L,
+        val firstResponseMs: Long = 0L
     ) : ProxyTestResult
 
     data class Failure(
