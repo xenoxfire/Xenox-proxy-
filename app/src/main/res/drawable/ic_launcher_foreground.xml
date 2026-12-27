@@ -1,0 +1,52 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle inner navy shield backdrop for crisp depth at 48px -->
+    <path
+        android:pathData="M54,23 L78,32 L78,53 C78,68 67,79 54,85 C41,79 30,68 30,53 L30,32 Z"
+        android:fillColor="#0F1B33" />
+
+    <!-- Symmetrical outer shield outline with blue-to-cyan gradient -->
+    <path
+        android:pathData="M54,21 L80,30.5 L80,53 C80,69.5 68.2,81.3 54,87.5 C39.8,81.3 28,69.5 28,53 L28,30.5 Z M54,26.2 L33,34 L33,53 C33,66.2 42.3,76 54,81.6 C65.7,76 75,66.2 75,53 L75,34 Z"
+        android:fillType="evenOdd">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="22"
+                android:endX="80"
+                android:endY="86">
+                <item android:color="#2563EB" android:offset="0.0" />
+                <item android:color="#06B6D4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bold symmetrical center X mark -->
+    <path
+        android:pathData="M41.5,37.5 L47.2,37.5 L54,46.8 L60.8,37.5 L66.5,37.5 L57.4,49.8 L66.8,62.2 L61.1,62.2 L54,52.6 L46.9,62.2 L41.2,62.2 L50.6,49.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="41"
+                android:startY="37"
+                android:endX="67"
+                android:endY="63">
+                <item android:color="#38BDF8" android:offset="0.0" />
+                <item android:color="#22D3EE" android:offset="0.55" />
+                <item android:color="#2563EB" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Small symmetrical key detail centered below the X -->
+    <path
+        android:pathData="M54,64 A4.2,4.2 0 1,0 54,72.4 A4.2,4.2 0 1,0 54,64 Z M54,66.4 A1.8,1.8 0 1,1 54,70 A1.8,1.8 0 1,1 54,66.4 Z M52.6,71.8 L55.4,71.8 L55.4,77.6 L52.6,77.6 Z M55.2,74.2 L58,74.2 L58,75.8 L55.2,75.8 Z M55.2,76.3 L57.2,76.3 L57.2,77.6 L55.2,77.6 Z"
+        android:fillType="evenOdd"
+        android:fillColor="#67E8F9" />
+</vector>

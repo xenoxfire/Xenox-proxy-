@@ -1,0 +1,6 @@
+{
+  "name": "Xenox Proxy",
+  "description": "Fast Android VPN proxy client supporting SOCKS5, SOCKS4, HTTP, and HTTPS with per-app routing, floating toggle bubble, encrypted credentials, and live logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

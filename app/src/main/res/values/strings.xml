@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Xenox Proxy</string>
+    <string name="vpn_notification_channel_name">Proxy Tunnel Status</string>
+    <string name="vpn_notification_channel_desc">Shows live proxy tunnel status with quick Start and Stop controls.</string>
+    <string name="vpn_notification_title_connected">Xenox Proxy is ON</string>
+    <string name="vpn_notification_title_connecting">Connecting…</string>
+    <string name="vpn_notification_title_error">Xenox Proxy — ERROR</string>
+    <string name="vpn_notification_title_disconnected">Xenox Proxy Disconnected</string>
+    <string name="vpn_notification_action_start">Start</string>
+    <string name="vpn_notification_action_stop">Stop</string>
+    <string name="nav_proxies">Proxies</string>
+    <string name="nav_logs">Logs</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_toggle_proxy">Toggle proxy connection</string>
+    <string name="cd_add_profile">Add proxy profile</string>
+    <string name="cd_import_proxy">Import proxy profile</string>
+    <string name="cd_test_proxy">Test proxy connection</string>
+    <string name="cd_edit_profile">Edit profile</string>
+    <string name="cd_duplicate_profile">Duplicate profile</string>
+    <string name="cd_delete_profile">Delete profile</string>
+    <string name="cd_toggle_password">Toggle password visibility</string>
+    <string name="cd_copy_logs">Copy logs</string>
+    <string name="cd_clear_logs">Clear logs</string>
+    <string name="cd_export_logs">Export logs</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_floating_bubble">Floating proxy toggle button</string>
+</resources>
