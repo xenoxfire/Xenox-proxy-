@@ -1,5 +1,11 @@
 package com.example.presentation.navigation
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -132,7 +138,11 @@ fun XenoxNavHost(
                 NavHost(
                     navController = navController,
                     startDestination = ProxiesRoute,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    enterTransition = { fadeIn(tween(110, easing = FastOutSlowInEasing)) },
+                    exitTransition = { fadeOut(tween(80, easing = FastOutSlowInEasing)) },
+                    popEnterTransition = { fadeIn(tween(110, easing = FastOutSlowInEasing)) },
+                    popExitTransition = { fadeOut(tween(80, easing = FastOutSlowInEasing)) }
                 ) {
                     composable<ProxiesRoute> {
                         ProxiesScreen(
@@ -155,13 +165,23 @@ fun XenoxNavHost(
                             onRequestVpnPermission = onRequestVpnPermission
                         )
                     }
-                    composable<AppPickerRoute> {
+                    composable<AppPickerRoute>(
+                        enterTransition = { slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(140)) },
+                        exitTransition = { fadeOut(tween(100)) },
+                        popEnterTransition = { fadeIn(tween(120)) },
+                        popExitTransition = { slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(120)) }
+                    ) {
                         AppPickerScreen(
                             viewModel = settingsViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }
-                    composable<ProxyCheckerRoute> {
+                    composable<ProxyCheckerRoute>(
+                        enterTransition = { slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(140)) },
+                        exitTransition = { fadeOut(tween(100)) },
+                        popEnterTransition = { fadeIn(tween(120)) },
+                        popExitTransition = { slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(120)) }
+                    ) {
                         ProxyCheckerScreen(
                             viewModel = checkerViewModel,
                             onBack = { navController.popBackStack() }
@@ -201,7 +221,11 @@ fun XenoxNavHost(
                     startDestination = ProxiesRoute,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
+                        .padding(innerPadding),
+                    enterTransition = { fadeIn(tween(110, easing = FastOutSlowInEasing)) },
+                    exitTransition = { fadeOut(tween(80, easing = FastOutSlowInEasing)) },
+                    popEnterTransition = { fadeIn(tween(110, easing = FastOutSlowInEasing)) },
+                    popExitTransition = { fadeOut(tween(80, easing = FastOutSlowInEasing)) }
                 ) {
                     composable<ProxiesRoute> {
                         ProxiesScreen(
@@ -224,13 +248,23 @@ fun XenoxNavHost(
                             onRequestVpnPermission = onRequestVpnPermission
                         )
                     }
-                    composable<AppPickerRoute> {
+                    composable<AppPickerRoute>(
+                        enterTransition = { slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(140)) },
+                        exitTransition = { fadeOut(tween(100)) },
+                        popEnterTransition = { fadeIn(tween(120)) },
+                        popExitTransition = { slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(120)) }
+                    ) {
                         AppPickerScreen(
                             viewModel = settingsViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }
-                    composable<ProxyCheckerRoute> {
+                    composable<ProxyCheckerRoute>(
+                        enterTransition = { slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(140)) },
+                        exitTransition = { fadeOut(tween(100)) },
+                        popEnterTransition = { fadeIn(tween(120)) },
+                        popExitTransition = { slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(120)) }
+                    ) {
                         ProxyCheckerScreen(
                             viewModel = checkerViewModel,
                             onBack = { navController.popBackStack() }

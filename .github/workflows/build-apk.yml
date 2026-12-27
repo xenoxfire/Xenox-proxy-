@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build Android APK (with bundled libhev-socks5-tunnel.so)
+    name: Build Shrunk Release APK (1-5 MB target)
     runs-on: ubuntu-latest
 
     steps:
@@ -29,15 +29,43 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run Unit Tests
+      - name: Prepare Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload-key.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            TEMP_PASS="xenox_ci_$(date +%s)"
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/upload-key.jks" \
+              -alias upload \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -dname "CN=Xenox Proxy,O=Xenox,C=US"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Build Shrunk Release APK (R8 + Resource Shrinking)
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Upload Debug APK Artifact
+      - name: Print APK Size
+        run: ls -lh app/build/outputs/apk/release/*.apk
+
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: xenox-proxy-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: xenox-proxy-release-apk
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 30

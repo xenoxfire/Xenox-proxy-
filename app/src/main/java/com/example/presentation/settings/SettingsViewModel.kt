@@ -88,10 +88,16 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun loadInstalledApps(includeSystemApps: Boolean) {
+    private var lastLoadedIncludeSystem: Boolean? = null
+
+    fun loadInstalledApps(includeSystemApps: Boolean, forceRefresh: Boolean = false) {
+        if (!forceRefresh && lastLoadedIncludeSystem == includeSystemApps && installedApps.value.isNotEmpty()) {
+            return
+        }
         viewModelScope.launch {
             loadingApps.value = true
             installedApps.value = installedAppsRepository.getInstalledApps(includeSystemApps)
+            lastLoadedIncludeSystem = includeSystemApps
             loadingApps.value = false
         }
     }
@@ -99,7 +105,7 @@ class SettingsViewModel @Inject constructor(
     fun setShowSystemApps(show: Boolean) {
         viewModelScope.launch {
             settingsRepository.setShowSystemApps(show)
-            loadInstalledApps(show)
+            loadInstalledApps(show, forceRefresh = true)
         }
     }
 

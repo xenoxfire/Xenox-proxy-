@@ -219,7 +219,11 @@ fun LogsScreen(viewModel: LogsViewModel) {
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(uiState.entries, key = { it.id }) { entry ->
+                            items(
+                                items = uiState.entries,
+                                key = { it.id },
+                                contentType = { "log_row" }
+                            ) { entry ->
                                 LogEntryRow(entry = entry, timeFormatter = timeFormatter)
                             }
                         }
@@ -242,12 +246,16 @@ private fun LogEntryRow(
         LogLevel.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val formattedTime = remember(entry.id, entry.timestampMillis) {
+        timeFormatter.format(Date(entry.timestampMillis))
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top
     ) {
         Text(
-            text = timeFormatter.format(Date(entry.timestampMillis)),
+            text = formattedTime,
             fontFamily = JetBrainsMonoFontFamily,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -217,7 +218,11 @@ fun AppPickerScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
+                        items(
+                            items = filteredApps,
+                            key = { it.packageName },
+                            contentType = { "app_row" }
+                        ) { app ->
                             val isChecked = app.packageName in draftSelection
                             AppPickerRow(
                                 app = app,
@@ -238,6 +243,8 @@ fun AppPickerScreen(
     }
 }
 
+private val appIconCache = LruCache<String, ImageBitmap>(120)
+
 @Composable
 private fun AppPickerRow(
     app: InstalledAppInfo,
@@ -245,11 +252,18 @@ private fun AppPickerRow(
     onToggle: () -> Unit
 ) {
     val context = LocalContext.current
-    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
+    val cachedIcon = remember(app.packageName) { appIconCache.get(app.packageName) }
+    val iconBitmap by produceState<ImageBitmap?>(initialValue = cachedIcon, app.packageName) {
+        if (cachedIcon != null) {
+            value = cachedIcon
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             try {
                 val drawable = context.packageManager.getApplicationIcon(app.packageName)
-                drawable.toSafeBitmap(96).asImageBitmap()
+                drawable.toSafeBitmap(88).asImageBitmap().also { bmp ->
+                    appIconCache.put(app.packageName, bmp)
+                }
             } catch (_: Exception) {
                 null
             }

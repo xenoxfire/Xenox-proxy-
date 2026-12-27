@@ -318,7 +318,11 @@ fun ProxiesScreen(
                         )
                     }
                 } else {
-                    items(uiState.profiles, key = { it.id }) { profile ->
+                    items(
+                        items = uiState.profiles,
+                        key = { it.id },
+                        contentType = { "profile_card" }
+                    ) { profile ->
                         ProxyProfileCard(
                             profile = profile,
                             isSelected = profile.id == uiState.selectedProfileId,
@@ -415,24 +419,6 @@ private fun HeroTunnelCard(
     )
 
     val isConnecting = tunnel.status == TunnelStatus.CONNECTING
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isConnecting) 1.12f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
-
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(tunnel.status, tunnel.connectedAtMillis) {
-        while (tunnel.status == TunnelStatus.CONNECTED && tunnel.connectedAtMillis != null) {
-            nowMillis = System.currentTimeMillis()
-            delay(1000L)
-        }
-    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -483,13 +469,15 @@ private fun HeroTunnelCard(
 
                 // Big Start/Stop circular shield button
                 Box(contentAlignment = Alignment.Center) {
-                    Surface(
-                        modifier = Modifier
-                            .size(138.dp)
-                            .scale(pulseScale),
-                        shape = CircleShape,
-                        color = accent.copy(alpha = 0.12f)
-                    ) {}
+                    if (isConnecting) {
+                        ConnectingPulseRing(accent = accent)
+                    } else {
+                        Surface(
+                            modifier = Modifier.size(138.dp),
+                            shape = CircleShape,
+                            color = accent.copy(alpha = 0.12f)
+                        ) {}
+                    }
                     Surface(
                         onClick = onToggleConnect,
                         modifier = Modifier
@@ -548,9 +536,9 @@ private fun HeroTunnelCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    MetricChip(
-                        label = "UPTIME",
-                        value = tunnel.connectedAtMillis?.let { formatDuration(nowMillis - it) } ?: "00:00",
+                    UptimeMetricChip(
+                        isConnected = tunnel.status == TunnelStatus.CONNECTED,
+                        connectedAtMillis = tunnel.connectedAtMillis,
                         modifier = Modifier.weight(1f)
                     )
                     MetricChip(
@@ -597,6 +585,47 @@ private fun HeroTunnelCard(
             }
         }
     }
+}
+
+@Composable
+private fun ConnectingPulseRing(accent: Color) {
+    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_scale"
+    )
+    Surface(
+        modifier = Modifier
+            .size(138.dp)
+            .scale(pulseScale),
+        shape = CircleShape,
+        color = accent.copy(alpha = 0.16f)
+    ) {}
+}
+
+@Composable
+private fun UptimeMetricChip(
+    isConnected: Boolean,
+    connectedAtMillis: Long?,
+    modifier: Modifier = Modifier
+) {
+    var nowMillis by remember(connectedAtMillis) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isConnected, connectedAtMillis) {
+        while (isConnected && connectedAtMillis != null) {
+            nowMillis = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    MetricChip(
+        label = "UPTIME",
+        value = connectedAtMillis?.let { formatDuration(nowMillis - it) } ?: "00:00",
+        modifier = modifier
+    )
 }
 
 @Composable

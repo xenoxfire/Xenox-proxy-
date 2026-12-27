@@ -185,7 +185,11 @@ fun ProxyCheckerScreen(
                         )
                     }
                 } else {
-                    items(uiState.profiles, key = { it.id }) { profile ->
+                    items(
+                        items = uiState.profiles,
+                        key = { it.id },
+                        contentType = { "checker_card" }
+                    ) { profile ->
                         CheckerProfileCard(
                             profile = profile,
                             isSelected = profile.id == uiState.selectedProfileId,
